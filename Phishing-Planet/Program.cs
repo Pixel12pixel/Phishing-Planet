@@ -1,4 +1,4 @@
-﻿using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Phishing_Planet.Options;
 using Phishing_Planet.Presentation;
@@ -83,6 +83,7 @@ builder.Services
 
 builder.Services.AddSingleton<IEmailPresenter, EmailConsolePresenter>();
 builder.Services.AddSingleton<IMailSenderService, MailSenderService>();
+builder.Services.AddSingleton<IEmailDeletionService, EmailDeletionService>();
 builder.Services.AddSingleton<IEmailParser, EmailParser>();
 
 builder.Services.AddHostedService<EmailWatcherService>();

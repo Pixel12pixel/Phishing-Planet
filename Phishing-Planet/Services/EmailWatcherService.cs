@@ -5,6 +5,7 @@ using MailKit.Security;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using MimeKit;
 using Phishing_Planet.Options;
 using Phishing_Planet.Parsing;
 using Phishing_Planet.Presentation;
@@ -16,6 +17,7 @@ public sealed class EmailWatcherService(
     IEmailParser emailParser,
     IEmailPresenter presenter,
     IMailSenderService mailSender,
+    IEmailDeletionService emailDeletionService,
     ILogger<EmailWatcherService> logger)
     : BackgroundService
 {
@@ -40,7 +42,7 @@ public sealed class EmailWatcherService(
                 using var client = new ImapClient();
                 await client.ConnectAsync(_options.Host, _options.Port, secure, stoppingToken);
                 await client.AuthenticateAsync(_options.Username, _options.Password, stoppingToken);
-                await client.Inbox.OpenAsync(FolderAccess.ReadOnly, stoppingToken);
+                await client.Inbox.OpenAsync(FolderAccess.ReadWrite, stoppingToken);
 
                 var uids = await client.Inbox.SearchAsync(SearchQuery.All, stoppingToken);
 
@@ -49,17 +51,32 @@ public sealed class EmailWatcherService(
                     if (!_seenUids.Add(uid))
                         continue;
 
-                    var message = await client.Inbox.GetMessageAsync(uid, stoppingToken);
-                    var parsed = await emailParser.ParseAsync(message, stoppingToken);
-                    presenter.ShowEmail(message);
-                    presenter.ShowParsedEmail(parsed);
-                    
-                    const string plainTextReport = "Test.";
-                    const string htmlReport = """
-                                              <h2>Test</h2>
-                                              """;
+                    MimeMessage? message = null;
+                    try
+                    {
+                        message = await client.Inbox.GetMessageAsync(uid, stoppingToken);
+                        var parsed = await emailParser.ParseAsync(message, stoppingToken);
+                        presenter.ShowEmail(message);
+                        presenter.ShowParsedEmail(parsed);
 
-                    await mailSender.SendReplyReportAsync(message, plainTextReport, htmlReport, stoppingToken);
+                        const string plainTextReport = "Test.";
+                        const string htmlReport = """
+                                                  <h2>Test</h2>
+                                                  """;
+
+                        await mailSender.SendReplyReportAsync(message, plainTextReport, htmlReport, stoppingToken);
+
+                        await emailDeletionService.DeleteProcessedEmailAsync(
+                            client.Inbox,
+                            uid,
+                            stoppingToken);
+                        
+                        _seenUids.Remove(uid);
+                    }
+                    finally
+                    {
+                        message?.Dispose();
+                    }
                 }
 
                 await client.DisconnectAsync(true, stoppingToken);
