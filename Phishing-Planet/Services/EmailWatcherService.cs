@@ -8,6 +8,7 @@ using Microsoft.Extensions.Options;
 using MimeKit;
 using Phishing_Planet.Options;
 using Phishing_Planet.Parsing;
+using Phishing_Planet.Persistence;
 using Phishing_Planet.Presentation;
 
 namespace Phishing_Planet.Services;
@@ -18,11 +19,11 @@ public sealed class EmailWatcherService(
     IEmailPresenter presenter,
     IMailSenderService mailSender,
     IEmailDeletionService emailDeletionService,
+    IProcessedMessageStore processedMessageStore,
     ILogger<EmailWatcherService> logger)
     : BackgroundService
 {
     private readonly MailWatcherOptions _options = options.Value;
-    private readonly HashSet<UniqueId> _seenUids = [];
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -44,17 +45,33 @@ public sealed class EmailWatcherService(
                 await client.AuthenticateAsync(_options.Username, _options.Password, stoppingToken);
                 await client.Inbox.OpenAsync(FolderAccess.ReadWrite, stoppingToken);
 
-                var uids = await client.Inbox.SearchAsync(SearchQuery.All, stoppingToken);
+                var folder = client.Inbox;
+                var mailboxKey = new ProcessedMailboxKey(
+                    _options.Host,
+                    _options.Port,
+                    _options.Username,
+                    folder.FullName,
+                    folder.UidValidity);
+
+                var processedUids = new HashSet<UniqueId>(
+                    await processedMessageStore.LoadAsync(mailboxKey, stoppingToken));
+
+                var uids = await folder.SearchAsync(SearchQuery.All, stoppingToken);
+                
+                var recordedCount = processedUids.Count;
+                processedUids.IntersectWith(uids);
+                if (processedUids.Count != recordedCount)
+                    await processedMessageStore.SaveAsync(mailboxKey, processedUids, stoppingToken);
 
                 foreach (var uid in uids)
                 {
-                    if (!_seenUids.Add(uid))
+                    if (processedUids.Contains(uid))
                         continue;
 
                     MimeMessage? message = null;
                     try
                     {
-                        message = await client.Inbox.GetMessageAsync(uid, stoppingToken);
+                        message = await folder.GetMessageAsync(uid, stoppingToken);
                         var parsed = await emailParser.ParseAsync(message, stoppingToken);
                         presenter.ShowEmail(message);
                         presenter.ShowParsedEmail(parsed);
@@ -65,19 +82,39 @@ public sealed class EmailWatcherService(
                                                   """;
 
                         await mailSender.SendReplyReportAsync(message, plainTextReport, htmlReport, stoppingToken);
-
-                        await emailDeletionService.DeleteProcessedEmailAsync(
-                            client.Inbox,
-                            uid,
-                            stoppingToken);
                         
-                        _seenUids.Remove(uid);
+                        processedUids.Add(uid);
+                        await processedMessageStore.SaveAsync(mailboxKey, processedUids, stoppingToken);
+
+                        await emailDeletionService.DeleteProcessedEmailAsync(folder, uid, stoppingToken);
+                        processedUids.Remove(uid);
                     }
                     finally
                     {
                         message?.Dispose();
                     }
                 }
+                
+                var recoveredDeletion = false;
+                foreach (var uid in processedUids.ToArray())
+                {
+                    try
+                    {
+                        await emailDeletionService.DeleteProcessedEmailAsync(folder, uid, stoppingToken);
+                        processedUids.Remove(uid);
+                        recoveredDeletion = true;
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        logger.LogWarning(
+                            ex,
+                            "Could not delete previously processed message with UID {Uid}; retrying on the next poll.",
+                            uid.Id);
+                    }
+                }
+
+                if (recoveredDeletion)
+                    await processedMessageStore.SaveAsync(mailboxKey, processedUids, stoppingToken);
 
                 await client.DisconnectAsync(true, stoppingToken);
 

@@ -7,6 +7,7 @@ using System.Net.Http.Headers;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Options;
 using Phishing_Planet.Parsing;
+using Phishing_Planet.Persistence;
 using Phishing_Planet.VirusTotal;
 
 var builder = Host.CreateApplicationBuilder(args);
@@ -81,9 +82,18 @@ builder.Services
     .Validate(o => !string.IsNullOrWhiteSpace(o.Username), "SmtpSender:Username is required.")
     .ValidateOnStart();
 
+builder.Services
+    .AddOptions<ProcessedMessageStoreOptions>()
+    .Bind(builder.Configuration.GetSection(ProcessedMessageStoreOptions.SectionName))
+    .Validate(
+        o => !string.IsNullOrWhiteSpace(o.FilePath),
+        "ProcessedMessageStore:FilePath is required.")
+    .ValidateOnStart();
+
 builder.Services.AddSingleton<IEmailPresenter, EmailConsolePresenter>();
 builder.Services.AddSingleton<IMailSenderService, MailSenderService>();
 builder.Services.AddSingleton<IEmailDeletionService, EmailDeletionService>();
+builder.Services.AddSingleton<IProcessedMessageStore, ProcessedMessageStore>();
 builder.Services.AddSingleton<IEmailParser, EmailParser>();
 
 builder.Services.AddHostedService<EmailWatcherService>();
