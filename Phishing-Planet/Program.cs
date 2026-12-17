@@ -1,5 +1,6 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Phishing_Planet.Consent;
 using Phishing_Planet.Options;
 using Phishing_Planet.Presentation;
 using Phishing_Planet.Services;
@@ -90,10 +91,27 @@ builder.Services
         "ProcessedMessageStore:FilePath is required.")
     .ValidateOnStart();
 
+builder.Services
+    .AddOptions<ConsentOptions>()
+    .Bind(builder.Configuration.GetSection(ConsentOptions.SectionName))
+    .Validate(
+        o => !o.Enabled || !string.IsNullOrWhiteSpace(o.StorePath),
+        "Consent:StorePath is required when consent is enabled.")
+    .Validate(
+        o => !string.IsNullOrWhiteSpace(o.ConsentVersion),
+        "Consent:ConsentVersion is required.")
+    .Validate(
+        o => o.RequestCooldownHours > 0,
+        "Consent:RequestCooldownHours must be greater than zero.")
+    .ValidateOnStart();
+
 builder.Services.AddSingleton<IEmailPresenter, EmailConsolePresenter>();
 builder.Services.AddSingleton<IMailSenderService, MailSenderService>();
 builder.Services.AddSingleton<IEmailDeletionService, EmailDeletionService>();
 builder.Services.AddSingleton<IProcessedMessageStore, ProcessedMessageStore>();
+builder.Services.AddSingleton<IConsentStore, ConsentStore>();
+builder.Services.AddSingleton<IConsentEmailComposer, ConsentEmailComposer>();
+builder.Services.AddSingleton<IConsentFlowService, ConsentFlowService>();
 builder.Services.AddSingleton<IEmailParser, EmailParser>();
 
 builder.Services.AddHostedService<EmailWatcherService>();

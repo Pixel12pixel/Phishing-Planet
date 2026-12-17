@@ -6,6 +6,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using MimeKit;
+using Phishing_Planet.Consent;
 using Phishing_Planet.Options;
 using Phishing_Planet.Parsing;
 using Phishing_Planet.Persistence;
@@ -20,6 +21,7 @@ public sealed class EmailWatcherService(
     IMailSenderService mailSender,
     IEmailDeletionService emailDeletionService,
     IProcessedMessageStore processedMessageStore,
+    IConsentFlowService consentFlowService,
     ILogger<EmailWatcherService> logger)
     : BackgroundService
 {
@@ -72,6 +74,10 @@ public sealed class EmailWatcherService(
                     try
                     {
                         message = await folder.GetMessageAsync(uid, stoppingToken);
+                        
+                        if (await HandleConsentAsync(folder, uid, message, stoppingToken))
+                            continue;
+
                         var parsed = await emailParser.ParseAsync(message, stoppingToken);
                         presenter.ShowEmail(message);
                         presenter.ShowParsedEmail(parsed);
@@ -145,5 +151,38 @@ public sealed class EmailWatcherService(
                 break;
             }
         }
+    }
+    
+    private async Task<bool> HandleConsentAsync(
+        IMailFolder folder,
+        UniqueId uid,
+        MimeMessage message,
+        CancellationToken cancellationToken)
+    {
+        var autoSubmitted = message.Headers["Auto-Submitted"];
+        if (!string.IsNullOrWhiteSpace(autoSubmitted) &&
+            !autoSubmitted.Equals("no", StringComparison.OrdinalIgnoreCase))
+        {
+            await emailDeletionService.DeleteProcessedEmailAsync(folder, uid, cancellationToken);
+            return true;
+        }
+
+        var senderAddress = message.From.Mailboxes.FirstOrDefault()?.Address;
+        if (string.IsNullOrWhiteSpace(senderAddress))
+            return false;
+
+        if (ConsentCommandParser.TryParse(message.Subject, out var command))
+        {
+            await consentFlowService.HandleCommandAsync(senderAddress, command, cancellationToken);
+            await emailDeletionService.DeleteProcessedEmailAsync(folder, uid, cancellationToken);
+            return true;
+        }
+
+        var decision = await consentFlowService.CheckSenderAsync(senderAddress, cancellationToken);
+        if (decision == ConsentDecision.Allowed)
+            return false;
+        
+        await emailDeletionService.DeleteProcessedEmailAsync(folder, uid, cancellationToken);
+        return true;
     }
 }
